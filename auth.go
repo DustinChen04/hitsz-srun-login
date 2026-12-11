@@ -71,16 +71,9 @@ func tryExistingSession(service string, client *http.Client) (string, bool, erro
 }
 
 func authenticateWithCredentials(service, username, password string, client *http.Client, opts authOptions) (string, error) {
-	prevCheckRedirect := client.CheckRedirect
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if strings.HasPrefix(req.URL.String(), service) || isMFAURL(req.URL.String()) {
-			return http.ErrUseLastResponse
-		}
-		return nil
-	}
-	defer func() { client.CheckRedirect = prevCheckRedirect }()
+	client = authLoginClient(service, client)
 
-	loginURL := "https://ids.hit.edu.cn/authserver/login?service=" + url.QueryEscape(service)
+	loginURL := idsHost + "/authserver/login?service=" + url.QueryEscape(service)
 	resp, err := client.Get(loginURL)
 	if err != nil {
 		return "", fmt.Errorf("GET login: %w", err)
@@ -139,35 +132,57 @@ func authenticateWithCredentials(service, username, password string, client *htt
 	if err != nil {
 		return "", fmt.Errorf("POST login: %w", err)
 	}
-	defer postResp.Body.Close()
+	return completeAuthLogin(client, service, username, postResp, opts)
+}
 
-	if postResp.StatusCode != http.StatusFound {
-		body, err := io.ReadAll(postResp.Body)
+func authLoginClient(service string, client *http.Client) *http.Client {
+	loginClient := *client
+	loginClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if strings.HasPrefix(req.URL.String(), service) || isMFAURL(req.URL.String()) {
+			return http.ErrUseLastResponse
+		}
+		if client.CheckRedirect != nil {
+			return client.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &loginClient
+}
+
+func completeAuthLogin(client *http.Client, service, username string, resp *http.Response, opts authOptions) (string, error) {
+	defer resp.Body.Close()
+	responseURL := resp.Request.URL.String()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		location, err := resp.Location()
 		if err != nil {
-			return "", fmt.Errorf("read login response: %w", err)
+			return "", errors.New("login response is missing a redirect location")
 		}
-		if isMFAPage(postResp.Request.URL.String(), string(body)) {
-			return completeMFA(client, mfaContext{Service: service}, username, string(body), opts)
+		responseURL = location.String()
+		if strings.HasPrefix(responseURL, service) {
+			return responseURL, nil
 		}
-		return "", fmt.Errorf("unexpected status code: %s, maybe credential is not correct or captcha is required", postResp.Status)
+		if !isMFAURL(responseURL) {
+			return "", fmt.Errorf("unexpected login redirect to %s", location.Path)
+		}
 	}
 
-	callbackURL, err := postResp.Location()
+	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("POST location not found")
+		return "", fmt.Errorf("read login response: %w", err)
 	}
-	callbackURLStr := callbackURL.String()
-	if isMFAURL(callbackURLStr) {
-		body, err := io.ReadAll(postResp.Body)
-		if err != nil {
-			return "", fmt.Errorf("read mfa response: %w", err)
-		}
-		return completeMFA(client, mfaContext{Service: service}, username, string(body), opts)
+	pageBody := string(body)
+	if isMFAPage(responseURL, pageBody) {
+		return completeMFA(client, mfaContext{Service: service}, username, pageBody, opts)
 	}
-	if !strings.HasPrefix(callbackURLStr, service) {
-		return "", fmt.Errorf("authentication failed, return url is %s", callbackURL)
+	pageURL := resp.Request.URL
+	if pageURL.Scheme+"://"+pageURL.Host == idsHost && pageURL.Path == nationalBindAccountPath &&
+		strings.Contains(pageBody, "暂未绑定统一身份认证账号") {
+		return "", errors.New("national identity login requires a linked HIT account. Open ids.hit.edu.cn and go to 个人中心 → 账号安全 → 国家网证")
 	}
-	return callbackURLStr, nil
+	return "", fmt.Errorf("authentication did not return a service ticket (status %s)", resp.Status)
 }
 
 func parseTicket(service, urlStr string) (string, error) {

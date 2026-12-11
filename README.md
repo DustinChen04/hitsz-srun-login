@@ -31,15 +31,23 @@ MIT License, Copyright (c) 2026 Dustin Chen.
 ```console
 ./hitsz-srun-login login -username <username> -password <password>
 ./hitsz-srun-login login -username <username> -password <password> -dry-run
+./hitsz-srun-login login -qrcode
+./hitsz-srun-login login -cyberindentify
 ./hitsz-srun-login login -non-interactive -username <username> -password <password> -mfa-method otp -otp-secret <secret>
 ```
 
-程序会优先复用本地已保存的会话；如果需要重新登录，则在终端里交互询问账号、密码和可能的 MFA 信息。
+程序会优先复用本地已保存的会话。需要重新登录时，若未指定扫码方式且需要交互输入账号或密码，程序会先询问是否扫码，再让用户选择扫码方式或继续输入账号和密码。
+
+扫码登录时，程序会在终端显示二维码和图片在临时目录中的路径，并等待扫码确认。重新运行命令可获取新码。如要求二次认证，程序会继续走下文的 MFA 流程。
+
+首次使用国家网络身份认证登录前，须在统一身份认证的「个人中心 → 账号安全 → 国家网证」绑定本人网证与校园账号。绑定参考[使用指南](https://ids.hit.edu.cn/guide-V1.pdf#page=2)
 
 参数：
 
 - `-username <username>`: HIT SSO 用户名。未指定时按需交互输入。
 - `-password <password>`: HIT SSO 密码。未指定时按需交互输入。
+- 使用 `-qrcode` 通过哈工大 APP 扫码登录。
+- 使用 `-cyberindentify` 通过国家网络身份认证方式扫码登录。两个扫码参数只能选择一个。
 - `-bind <bind_ip>`: 绑定出口 IP 或网卡对应 IP。
 - `-dry-run`: 只完成 HIT SSO，不执行最终校园网登录。
 
@@ -56,6 +64,7 @@ MFA 行为：
 
 - 默认交互式输出可用认证方式代号，并提示输入对应代号。
 - 对 `sms`、`app`、`email` 会先自动发送验证码，再提示输入；对 `otp` 会直接提示输入令牌。
+- 扫码后如需发送验证码，可用 `-username` 提前提供账号，或在程序提示时输入。
 - 也可以通过 `-mfa-method` 和 `-mfa-code` 预先传入，避免交互。
 - 当 `-mfa-method otp` 且未指定 `-mfa-code` 时，如果传入 `-otp-secret`，程序会本地生成当前 OTP。
 
@@ -115,7 +124,7 @@ MFA 行为：
 
 ## 可能的报错
 
-- `unexpected status code: 401 , maybe credential is not correct or captcha is required`
+- 密码登录时出现 `authentication did not return a service ticket`
   - 账号密码错误
   - 需要滑动验证，可以在他处（例如[这里](https://ids.hit.edu.cn/authserver/login)）人工登录后再进行尝试
   - 账号风控（**已知登录累计并行会话数>10或IP数≥10，将被冻结**）

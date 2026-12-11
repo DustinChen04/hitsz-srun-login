@@ -65,9 +65,12 @@ func runLogin(args []string) {
 
 	var username, password, bind, sessionFile, mfaMethod, mfaCode, otpSecret, mfaDeviceFile string
 	var dryRun, noSession, nonInteractive, noRememberSSO, noRememberMFA, rememberMFA bool
+	var qrcode, cyberindentify bool
 
 	fs.StringVar(&username, "username", "", "Username to login HIT SSO with")
 	fs.StringVar(&password, "password", "", "Password to login HIT SSO with")
+	fs.BoolVar(&qrcode, "qrcode", false, "Log in to HIT SSO by scanning a QR code in the HIT app")
+	fs.BoolVar(&cyberindentify, "cyberindentify", false, "Log in to HIT SSO by scanning a QR code with National Network Identity Authentication")
 	fs.StringVar(&bind, "bind", "", "IP to bind to")
 	fs.BoolVar(&dryRun, "dry-run", false, "Only login HIT SSO without final campus network login")
 	fs.StringVar(&sessionFile, "session-file", defaultSessionFile(), "Path to persisted session cookies")
@@ -82,6 +85,9 @@ func runLogin(args []string) {
 	fs.StringVar(&otpSecret, "otp-secret", "", "TOTP secret used to generate OTP locally when -mfa-method otp and -mfa-code is empty")
 
 	fs.Parse(args)
+	if qrcode && cyberindentify {
+		log.Fatal("-qrcode and -cyberindentify cannot be used together")
+	}
 	rememberMFA = rememberMFA && !noRememberMFA
 
 	input := bufio.NewReader(os.Stdin)
@@ -122,20 +128,20 @@ func runLogin(args []string) {
 		}
 	}
 	if !reused {
-		if username == "" {
-			username, err = promptInput(input, os.Stdout, "username: ", "username", nonInteractive)
-			if err != nil {
-				log.Fatal(err)
-			}
-		}
-		if password == "" {
-			password, err = promptInput(input, os.Stdout, "password: ", "password", nonInteractive)
+		method := idsLoginPassword
+		switch {
+		case qrcode:
+			method = idsLoginQRCode
+		case cyberindentify:
+			method = idsLoginCTDID
+		case !nonInteractive && (username == "" || password == ""):
+			method, err = promptLoginMethod(input, os.Stdout)
 			if err != nil {
 				log.Fatal(err)
 			}
 		}
 
-		callbackURL, err = authenticateWithCredentials(srunServiceURL, username, password, client, authOptions{
+		opts := authOptions{
 			MFAMethod:      mfaMethod,
 			MFACode:        mfaCode,
 			OTPSecret:      otpSecret,
@@ -144,7 +150,24 @@ func runLogin(args []string) {
 			NonInteractive: nonInteractive,
 			Stdin:          input,
 			Stdout:         os.Stdout,
-		})
+		}
+		if method == idsLoginPassword {
+			if username == "" {
+				username, err = promptInput(input, os.Stdout, "username: ", "username", nonInteractive)
+				if err != nil {
+					log.Fatal(err)
+				}
+			}
+			if password == "" {
+				password, err = promptInput(input, os.Stdout, "password: ", "password", nonInteractive)
+				if err != nil {
+					log.Fatal(err)
+				}
+			}
+			callbackURL, err = authenticateWithCredentials(srunServiceURL, username, password, client, opts)
+		} else {
+			callbackURL, err = authenticateWithQRCode(srunServiceURL, username, client, opts, method)
+		}
 		if err != nil {
 			log.Fatal("Failed to authenticate: ", err)
 		}
@@ -173,6 +196,33 @@ func runLogin(args []string) {
 		log.Printf("Save session: %v", err)
 	}
 	log.Printf("Login Result: %s", result)
+}
+
+func promptLoginMethod(stdin *bufio.Reader, stdout io.Writer) (idsLoginMethod, error) {
+	for useQRCode := false; !useQRCode; {
+		choice, err := promptInput(stdin, stdout, "Log in with a QR code? [y/n]: ", "login method", false)
+		if err != nil {
+			return idsLoginPassword, err
+		}
+		switch strings.ToLower(choice) {
+		case "n", "no":
+			return idsLoginPassword, nil
+		case "y", "yes":
+			useQRCode = true
+		}
+	}
+	for {
+		choice, err := promptInput(stdin, stdout, "QR login method (1: HIT app, 2: National Network Identity Authentication): ", "QR login method", false)
+		if err != nil {
+			return idsLoginPassword, err
+		}
+		switch choice {
+		case "1":
+			return idsLoginQRCode, nil
+		case "2":
+			return idsLoginCTDID, nil
+		}
+	}
 }
 
 func promptInput(stdin *bufio.Reader, stdout io.Writer, prompt, field string, nonInteractive bool) (string, error) {

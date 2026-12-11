@@ -65,6 +65,12 @@ func completeMFA(client *http.Client, ctx mfaContext, username, pageBody string,
 		return "", err
 	}
 	if method.NeedsDynamicCode {
+		if strings.TrimSpace(username) == "" {
+			username, err = promptInput(bufio.NewReader(opts.Stdin), opts.Stdout, "username for mfa: ", "username for mfa", opts.NonInteractive)
+			if err != nil {
+				return "", err
+			}
+		}
 		msg, err := sendMFACode(client, ctx, username, method)
 		if err != nil {
 			return "", err
